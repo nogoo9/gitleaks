@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -32,10 +32,12 @@ jobs:
 
       - name: Fetch latest gitleaks version
         id: upstream
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RESPONSE=$(curl -fsSL \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             https://api.github.com/repos/gitleaks/gitleaks/releases/latest)
           VERSION=$(echo "$RESPONSE" | bun -e "
             process.stdin.setEncoding('utf8');
@@ -43,41 +45,47 @@ jobs:
             process.stdin.on('data',c=>d+=c);
             process.stdin.on('end',()=>process.stdout.write(JSON.parse(d).tag_name.replace(/^v/,'')));
           ")
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Unexpected upstream version format: '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Read current pinned version
         id: current
         run: |
-          echo "version=$(cat .gitleaks-version | tr -d '[:space:]')" >> $GITHUB_OUTPUT
+          echo "version=$(cat .gitleaks-version | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
 
       - name: Check if PR branch already exists
         id: branch_check
+        env:
+          UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
         run: |
-          BRANCH="release/v${{ steps.upstream.outputs.version }}"
+          BRANCH="release/v${UPSTREAM_VERSION}"
           if git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null 2>&1; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Decide whether to sync
         id: should_sync
         env:
           FORCE: ${{ inputs.force }}
+          NEW: ${{ steps.upstream.outputs.version }}
+          CUR: ${{ steps.current.outputs.version }}
+          BRANCH_EXISTS: ${{ steps.branch_check.outputs.exists }}
         run: |
-          NEW="${{ steps.upstream.outputs.version }}"
-          CUR="${{ steps.current.outputs.version }}"
-          BRANCH_EXISTS="${{ steps.branch_check.outputs.exists }}"
           if [ "$NEW" != "$CUR" ] || [ "$FORCE" == "true" ]; then
             if [ "$BRANCH_EXISTS" == "true" ] && [ "$FORCE" != "true" ]; then
-              echo "sync=false" >> $GITHUB_OUTPUT
+              echo "sync=false" >> "$GITHUB_OUTPUT"
               echo "PR branch already exists for v${NEW}, skipping."
             else
-              echo "sync=true" >> $GITHUB_OUTPUT
+              echo "sync=true" >> "$GITHUB_OUTPUT"
               echo "Sync needed: ${CUR} → ${NEW}"
             fi
           else
-            echo "sync=false" >> $GITHUB_OUTPUT
+            echo "sync=false" >> "$GITHUB_OUTPUT"
             echo "Already up to date at ${CUR}"
           fi
 
@@ -89,8 +97,10 @@ jobs:
 
       - name: Create release branch and open PR
         if: steps.should_sync.outputs.sync == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_VERSION: ${{ steps.upstream.outputs.version }}
         run: |
-          NEW_VERSION="${{ steps.upstream.outputs.version }}"
           BRANCH="release/v${NEW_VERSION}"
 
           git config user.name  "github-actions[bot]"
@@ -100,9 +110,12 @@ jobs:
           git commit -m "chore: bump gitleaks to v${NEW_VERSION}"
           git push origin "$BRANCH"
 
-          # Extract the new CHANGELOG entry for the PR body
-          CHANGELOG_BODY=$(awk "/^## \[${NEW_VERSION}\]/,/^## \[/" CHANGELOG.md \
-            | head -n -1 | tail -n +2)
+          # Extract the new CHANGELOG entry for the PR body (skipping heading line)
+          CHANGELOG_BODY=$(awk -v ver="$NEW_VERSION" '
+            index($0, "## [" ver "]") == 1 { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md)
 
           gh pr create \
             --title "chore: bump gitleaks to v${NEW_VERSION}" \
@@ -119,5 +132,3 @@ jobs:
             --base main \
             --head "$BRANCH" \
             --label "automated,release"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

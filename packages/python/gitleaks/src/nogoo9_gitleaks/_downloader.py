@@ -92,21 +92,22 @@ def _cache_dir(version: str) -> Path:
 
 def _build_validated_url(base_url: str, version: str, filename: str) -> str:
     try:
-        # Minimal path validation
         if "/../" in base_url or re.search(r"/%2e%2e/", base_url, re.IGNORECASE):
             raise ValueError("Invalid path")
-        
+
         parsed = urlparse(base_url)
-        
+        if parsed.scheme != "https" or parsed.netloc != "github.com":
+            raise ValueError("Invalid host or scheme")
+
         # Validate path parameters
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", version):
+        if ".." in version or not re.fullmatch(r"[A-Za-z0-9._-]+", version):
             raise ValueError("Invalid parameter")
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
+        if ".." in filename or not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
             raise ValueError("Invalid parameter")
-        
+
         # Rebuild path from fixed literals + validated segments
         parsed = parsed._replace(path=f"/gitleaks/gitleaks/releases/download/v{version}/{filename}")
-        
+
         return urlunparse(parsed)
     except Exception:
         raise ValueError("Invalid URL")
@@ -122,7 +123,7 @@ def _download_and_verify(version: str, suffix: str, ext: str, dest_dir: Path) ->
     # Download checksums file
     checksums_url = _build_validated_url(_GITHUB_BASE, version, checksums_name)
     print(f"[nogoo9-gitleaks] Downloading checksums from {checksums_url}", file=sys.stderr)
-    with urllib.request.urlopen(checksums_url) as resp:  # noqa: S310
+    with urllib.request.urlopen(checksums_url, timeout=30) as resp:  # noqa: S310
         checksums_text = resp.read().decode()
 
     # Find the expected SHA256 for our archive
@@ -141,7 +142,7 @@ def _download_and_verify(version: str, suffix: str, ext: str, dest_dir: Path) ->
     print(f"[nogoo9-gitleaks] Downloading {archive_url}", file=sys.stderr)
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
         tmp_path = Path(tmp.name)
-        with urllib.request.urlopen(archive_url) as resp:  # noqa: S310
+        with urllib.request.urlopen(archive_url, timeout=30) as resp:  # noqa: S310
             tmp.write(resp.read())
 
     try:
@@ -159,7 +160,12 @@ def _download_and_verify(version: str, suffix: str, ext: str, dest_dir: Path) ->
         if ext == ".tar.gz":
             with tarfile.open(tmp_path, "r:gz") as tar:
                 member = tar.getmember(binary_name)
-                tar.extract(member, path=dest_dir)
+                if not member.isfile():
+                    raise RuntimeError(f"Expected regular file in archive: {binary_name}")
+                if sys.version_info >= (3, 12):
+                    tar.extract(member, path=dest_dir, filter="data")
+                else:
+                    tar.extract(member, path=dest_dir)
         else:  # .zip
             with zipfile.ZipFile(tmp_path) as zf:
                 zf.extract(binary_name, path=dest_dir)

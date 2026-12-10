@@ -13,7 +13,7 @@
  */
 
 import { createHash } from 'crypto';
-import { mkdirSync, readFileSync, writeFileSync, chmodSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -38,42 +38,59 @@ const version = process.argv[2] || readFileSync(join(ROOT, '.gitleaks-version'),
 
 function buildValidatedUrl(baseUrl, version, filename) {
   try {
-    // Minimal path validation
     if (baseUrl.includes('/../') || /\/%2e%2e\//i.test(baseUrl)) {
       throw new Error('Invalid path');
     }
-    
+
     const url = new URL(baseUrl);
-    
+    if (url.protocol !== 'https:' || url.hostname !== 'github.com') {
+      throw new Error('Invalid host or protocol');
+    }
+
     // Validate path parameters
-    if (!/^[A-Za-z0-9_.-]+$/.test(version)) {
+    if (version.includes('..') || !/^[A-Za-z0-9_.-]+$/.test(version)) {
       throw new Error('Invalid parameter');
     }
-    if (filename && !/^[A-Za-z0-9_.-]+$/.test(filename)) {
+    if (filename && (filename.includes('..') || !/^[A-Za-z0-9_.-]+$/.test(filename))) {
       throw new Error('Invalid parameter');
     }
-    
+
     // Rebuild pathname from fixed literals + validated segments
     if (filename) {
       url.pathname = `/gitleaks/gitleaks/releases/download/v${version}/${filename}`;
     } else {
       url.pathname = `/gitleaks/gitleaks/releases/download/v${version}`;
     }
-    
+
     return url.href;
   } catch {
     throw new Error('Invalid URL');
   }
 }
 
+function buildFetchOptions(urlString) {
+  const headers = {};
+  const parsed = new URL(urlString);
+  if (
+    process.env.GITHUB_TOKEN &&
+    (parsed.hostname === 'github.com' || parsed.hostname === 'api.github.com')
+  ) {
+    headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  return {
+    headers,
+    signal: AbortSignal.timeout(30_000),
+  };
+}
+
 async function fetchText(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, buildFetchOptions(url));
   if (!res.ok) throw new Error(`Failed to fetch ${url}: ${res.status}`);
   return res.text();
 }
 
 async function fetchBuffer(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, buildFetchOptions(url));
   if (!res.ok) throw new Error(`Failed to fetch ${url}: ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
 }
@@ -101,33 +118,39 @@ function verifyChecksum(buffer, expected, filename) {
 }
 
 async function extractTarGz(buffer, binaryName, destDir) {
-  // Use Bun's native tar support via child process for simplicity
   const tmpArchive = join(destDir, '_tmp.tar.gz');
   writeFileSync(tmpArchive, buffer);
 
-  const proc = Bun.spawn(['tar', '-xzf', tmpArchive, '-C', destDir, binaryName], {
-    stdout: 'inherit',
-    stderr: 'inherit',
-  });
-  await proc.exited;
-  if (proc.exitCode !== 0) throw new Error(`tar extraction failed`);
-
-  // Cleanup temp
-  Bun.spawnSync(['rm', '-f', tmpArchive]);
+  try {
+    const proc = Bun.spawn(['tar', '-xzf', tmpArchive, '-C', destDir, binaryName], {
+      stdout: 'inherit',
+      stderr: 'inherit',
+    });
+    await proc.exited;
+    if (proc.exitCode !== 0) throw new Error(`tar extraction failed`);
+  } finally {
+    rmSync(tmpArchive, { force: true });
+  }
 }
 
 async function extractZip(buffer, binaryName, destDir) {
   const tmpArchive = join(destDir, '_tmp.zip');
   writeFileSync(tmpArchive, buffer);
 
-  const proc = Bun.spawn(['unzip', '-o', '-j', tmpArchive, binaryName, '-d', destDir], {
-    stdout: 'inherit',
-    stderr: 'inherit',
-  });
-  await proc.exited;
-  if (proc.exitCode !== 0) throw new Error(`unzip extraction failed`);
-
-  Bun.spawnSync(['rm', '-f', tmpArchive]);
+  try {
+    const cmd =
+      process.platform === 'win32'
+        ? ['tar', '-xf', tmpArchive, '-C', destDir, binaryName]
+        : ['unzip', '-o', '-j', tmpArchive, binaryName, '-d', destDir];
+    const proc = Bun.spawn(cmd, {
+      stdout: 'inherit',
+      stderr: 'inherit',
+    });
+    await proc.exited;
+    if (proc.exitCode !== 0) throw new Error(`zip extraction failed`);
+  } finally {
+    rmSync(tmpArchive, { force: true });
+  }
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
