@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Use default GITHUB_TOKEN — tag push here will NOT auto-trigger
           # publish.yml because same-token pushes don't fire workflow events.
@@ -35,21 +35,26 @@ jobs:
 
       - name: Extract CHANGELOG entry
         id: changelog
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          VERSION="${{ steps.version.outputs.value }}"
           # Extract content between this version's heading and the next
-          BODY=$(awk "/^## \[${VERSION}\]/,/^## \[/" CHANGELOG.md \
-            | head -n -1)
+          BODY=$(awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { found=1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md)
           # Use heredoc to safely pass multiline to GITHUB_OUTPUT
           {
             echo 'body<<CHANGELOG_EOF'
             echo "$BODY"
             echo 'CHANGELOG_EOF'
-          } >> $GITHUB_OUTPUT
+          } >> "$GITHUB_OUTPUT"
 
       - name: Create & push tag
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          VERSION="${{ steps.version.outputs.value }}"
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag "v${VERSION}" -m "gitleaks v${VERSION}"
@@ -57,7 +62,7 @@ jobs:
 
       - name: Create GitHub Release
         id: create_release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ steps.version.outputs.value }}
           name: v${{ steps.version.outputs.value }}
@@ -66,9 +71,10 @@ jobs:
           prerelease: false
 
       - name: Trigger publish workflow
-        run: |
-          gh workflow run publish.yml \
-            --ref main \
-            --field version=${{ steps.version.outputs.value }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          gh workflow run publish.yml \
+            --ref "v${VERSION}" \
+            --field "version=${VERSION}"

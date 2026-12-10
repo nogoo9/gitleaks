@@ -17,9 +17,20 @@ VERSION="$(cat "$ROOT/.gitleaks-version" | tr -d '[:space:]')"
 echo "=== npm bootstrap for @nogoo9/gitleaks v${VERSION} ==="
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
+TMP_NPMRC=""
+cleanup() {
+  if [ -n "${TMP_NPMRC}" ]; then
+    rm -f "${TMP_NPMRC}"
+  fi
+}
+trap cleanup EXIT
+
 if [ -n "${NPM_TOKEN:-}" ]; then
-  echo "Using NPM_TOKEN from environment"
-  echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" >> ~/.npmrc
+  echo "Using NPM_TOKEN from environment (isolated temporary .npmrc)"
+  TMP_NPMRC="$(mktemp)"
+  chmod 600 "${TMP_NPMRC}"
+  printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "${TMP_NPMRC}"
+  export NPM_CONFIG_USERCONFIG="${TMP_NPMRC}"
 else
   echo "NPM_TOKEN not set — ensure you are logged in via 'npm login'"
   npm whoami || { echo "Not logged in. Run: npm login"; exit 1; }

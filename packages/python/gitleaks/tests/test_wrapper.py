@@ -10,9 +10,15 @@ import os
 import stat
 from pathlib import Path
 
-import nogoo9_gitleaks as gitleaks
-from nogoo9_gitleaks._downloader import _GITLEAKS_VERSION, get_binary_path
+import pytest
 
+import nogoo9_gitleaks as gitleaks
+from nogoo9_gitleaks._downloader import (
+    _GITHUB_BASE,
+    _GITLEAKS_VERSION,
+    _build_validated_url,
+    get_binary_path,
+)
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -116,3 +122,29 @@ def test_run_returns_completed_process():
     import subprocess
     result = gitleaks.run(['version'], capture_output=True, text=True)
     assert isinstance(result, subprocess.CompletedProcess)
+
+
+# ── URL validation tests ──────────────────────────────────────────────────────
+
+def test_build_validated_url_accepts_valid_github_release():
+    url = _build_validated_url(_GITHUB_BASE, "8.30.1", "gitleaks_8.30.1_checksums.txt")
+    assert (
+        url
+        == "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt"
+    )
+
+
+@pytest.mark.parametrize(
+    ("base_url", "version", "filename"),
+    [
+        ("http://github.com/gitleaks/gitleaks/releases/download", "8.30.1", "checksums.txt"),
+        ("https://evil.example.com/gitleaks/gitleaks/releases/download", "8.30.1", "checksums.txt"),
+        (_GITHUB_BASE, "8.30.1/../evil", "checksums.txt"),
+        (_GITHUB_BASE, "..", "checksums.txt"),
+        (_GITHUB_BASE, "8.30.1", ".."),
+        (_GITHUB_BASE, "8.30.1", "foo..bar"),
+    ],
+)
+def test_build_validated_url_rejects_unsafe_inputs(base_url, version, filename):
+    with pytest.raises(ValueError, match="Invalid URL"):
+        _build_validated_url(base_url, version, filename)
