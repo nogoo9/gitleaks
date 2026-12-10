@@ -138,12 +138,16 @@ async function extractZip(buffer, binaryName, destDir) {
   writeFileSync(tmpArchive, buffer);
 
   try {
-    const proc = Bun.spawn(['unzip', '-o', '-j', tmpArchive, binaryName, '-d', destDir], {
+    const cmd =
+      process.platform === 'win32'
+        ? ['tar', '-xf', tmpArchive, '-C', destDir, binaryName]
+        : ['unzip', '-o', '-j', tmpArchive, binaryName, '-d', destDir];
+    const proc = Bun.spawn(cmd, {
       stdout: 'inherit',
       stderr: 'inherit',
     });
     await proc.exited;
-    if (proc.exitCode !== 0) throw new Error(`unzip extraction failed`);
+    if (proc.exitCode !== 0) throw new Error(`zip extraction failed`);
   } finally {
     rmSync(tmpArchive, { force: true });
   }
